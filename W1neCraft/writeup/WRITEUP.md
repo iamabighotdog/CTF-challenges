@@ -1,88 +1,122 @@
-# W1neCraft — tìm người chơi ẩn trong một thế giới quá rộng
+# W1neCraft — two ways to find a player who isn't on the map
 
-**Minecraft / Misc · iamabighotdog + qth24**
+*Minecraft / Misc · iamabighotdog + qth24*
 
-> A familiar face has gone missing. Can you find them before time runs out?
+The task sounds wonderfully ordinary for Minecraft: join a server and find a missing player. We have five minutes after `/start`. The player is called `W1_player`, and the world is large enough that wandering around is unlikely to help.
 
-Vào server, gõ `/start`, rồi tìm `W1_player`. Nghe như một trò trốn tìm trong Minecraft. Vấn đề là thế giới rộng hàng chục nghìn block, thời gian mỗi lượt chỉ có **5 phút**, và server không cho biết mansion nào vừa được chọn.
+The handout contains a Forge 1.12.2 server, a file of Woodland Mansion coordinates, and two server-side mods. One mod runs the challenge. The other calls itself an anti-cheat. The first thing to figure out is whether either one gives us a way to learn *which* mansion the server chose.
 
-Attachment có hai mod: `w1minecraft.jar` điều khiển thử thách và `w1anticheat.jar` trông như một anti-cheat bình thường. Có hai đường đến cùng một đích: suy ra vị trí người chơi bằng Randar, hoặc biến giao diện admin của anti-cheat thành một lệnh teleport chạy bởi server.
+There are two answers. The intended location puzzle uses an old Minecraft RNG flaw known as Randar. The anti-cheat offers a second, rather less geographical route: a player-made chest can be mistaken for its admin interface, which lets us install a console command as a punishment.
 
-## Trước tiên, `/start` làm gì?
+## Looking through the handout
 
-Giải nén [`release/W1neCraft.tar`](../release/W1neCraft.tar) sẽ thấy server Forge 1.12.2, hai JAR trong `server-template/mods/`, và `server-template/mansion.txt`. Dòng đầu của `mansion.txt` ghi seed; các dòng tiếp theo là tọa độ `(x, z)` của những Woodland Mansion ứng viên. File này cho ta **danh sách đích có thể xảy ra**, chưa cho biết đích được chọn ở lượt hiện tại.
-
-Có thể kiểm tra nhanh những file đáng chú ý rồi trích riêng mod để xem bằng `javap` hoặc decompiler Java:
-
-```sh
-tar -tf ../release/W1neCraft.tar | grep -E 'mansion.txt|w1anticheat.jar|w1minecraft.jar'
-tar -xf ../release/W1neCraft.tar W1neCraft/server-template/mods/w1anticheat.jar
-javap -p -c -classpath W1neCraft/server-template/mods/w1anticheat.jar w1anticheat.SessionRegistry
-```
-
-Luồng của challenge mod có thể tóm tắt như sau:
+The player archive is [`W1neCraft.tar`](../release/W1neCraft.tar). Its interesting parts are small compared with the bundled Forge libraries:
 
 ```text
-/start
-  → đưa người chơi về spawn
-  → chọn ngẫu nhiên một tọa độ từ mansion.txt
-  → chuẩn bị khu vực tại mansion và chuyển W1_player tới đó
-  → bắt đầu session có giới hạn 5 phút
-
-mỗi player tick
-  → nếu còn thời gian và cách target không quá 3 block: trả flag
+W1neCraft/server-template/mansion.txt
+W1neCraft/server-template/mods/w1minecraft.jar
+W1neCraft/server-template/mods/w1anticheat.jar
 ```
 
-Vì vậy, đọc seed hay tìm mọi mansion trên bản đồ vẫn chưa đủ. Ta cần xác định mansion **đang được dùng** và tới gần `W1_player` trong thời hạn. Lệnh `/w1tp <x> <z>` giúp di chuyển xa nhưng có cooldown 120 giây; với 5 phút, thử bừa từng tọa độ không phải cách đáng tin cậy.
+`mansion.txt` begins with a world seed and continues with candidate `(x, z)` positions. That looks almost too helpful. If we know every mansion, why is this a challenge? Because `/start` picks **one** position from that list for the current round. The file describes the search space, not the result of the random selection.
 
-## Hướng 1 — Randar biến item drop thành dấu vết tọa độ
+```text
+# seed=3876023864849680181 range=20000-100000 blocks
+-98184,-18904
+-88776,-35064
+...
+```
 
-Minecraft 1.12.2 dùng lại `World.rand` ở những nơi lẽ ra không nên chia sẻ trạng thái. Khi kiểm tra cấu trúc lúc load chunk, RNG có thể được đặt theo tọa độ chunk. Ngay sau đó, vị trí lẻ của một item rơi ra từ block lại dùng cùng RNG. Randar lấy các tọa độ item đủ chính xác để suy ngược trạng thái RNG, rồi tìm lần đặt trạng thái gần nhất. [Bài giải thích của nhóm Randar](https://github.com/spawnmason/randar-explanation/blob/master/README.md) trình bày chi tiết cách suy ngược này.
-
-Đây là chỗ hai sự kiện trong challenge nối với nhau: `/start` load khu vực mansion của `W1_player`, còn ta có thể tạo item drop ở spawn để quan sát RNG sau sự kiện đó. Ta không nhìn thấy người chơi từ xa, nhưng có thể nhìn thấy hậu quả của việc server load chunk quanh họ.
-
-Quy trình giải:
-
-1. Vào server bằng Forge 1.12.2 có ReplayMod và bắt đầu ghi replay **trước** khi chạy `/start`.
-2. Chạy `/start`. Sau đó đi quanh spawn để phát sinh chunk load và đào vài block cho item rơi ra. Ghi đủ dữ liệu, rồi dừng replay.
-3. Thả file `.mcpr` vào [công cụ Randar](https://hobune.stream/randar/). Chọn hit xuất hiện quanh thời điểm bắt đầu lượt; kết quả thường là một vùng tọa độ, không phải vị trí chính xác của `W1_player`.
-4. Đối chiếu vùng đó với các `(x, z)` trong `mansion.txt`. Nếu cần, dùng seed trong file với một structure viewer để kiểm tra mansion thuộc vùng nào. Thu thêm item drop nếu có nhiều ứng viên.
-5. Dùng `/w1tp <x> <z>` với mansion đã xác định và tới gần `W1_player`. Khi khoảng cách tới target không quá 3 block, server gửi flag trong chat/title.
-
-Chi tiết dễ nhầm nhất là **Randar trả về vùng chunk, không trả về trực tiếp tọa độ của người chơi**. `mansion.txt` là bước cuối để chuyển vùng ấy thành một đích có thể teleport tới. Hơn nữa, một replay có thể chứa hit từ nhiều lần load chunk; không nên coi dòng tọa độ đầu tiên là đáp án nếu nó không khớp các mansion ứng viên.
-
-## Hướng 2 — một chiếc chest giả làm menu admin
-
-Khi xem `w1anticheat.jar`, `/w1ac` có vẻ được bảo vệ: command yêu cầu permission level 4. Nếu chỉ thử lệnh này bằng tài khoản thường, ta không mở được bảng điều khiển. Nhưng menu còn một cửa vào khác: packet click inventory.
-
-`SessionRegistry` chặn `CPacketClickWindow` trước handler thông thường của Minecraft. Phần quyết định có xử lý click như một thao tác admin hay không đại ý là:
+The challenge mod's start path resets us to spawn, chooses a mansion, prepares its area, and moves `W1_player` there. Completion is a distance check against the stored target:
 
 ```java
-int index = transaction.getSlotId();
+player.dimension == session.dimension
+    && player.getDistanceSq(
+        session.target.getX() + 0.5D,
+        session.target.getY(),
+        session.target.getZ() + 0.5D
+    ) <= 9.0D;
+```
+
+So we need to get within three blocks, not retrieve a file or guess a command argument. The archive also gives us `/w1tp <x> <z>`, which ordinary players can use, but it has a 120-second cooldown. With a 300-second round, trying the mansion list one entry at a time is a poor plan.
+
+I inspected the JARs statically. If you want to follow the same trail, extract the two mods from the archive and open them in a Java decompiler. `javap` is enough to locate the relevant classes:
+
+```sh
+tar -xf ../release/W1neCraft.tar \
+  W1neCraft/server-template/mods/w1minecraft.jar \
+  W1neCraft/server-template/mods/w1anticheat.jar
+
+javap -p -c -classpath W1neCraft/server-template/mods/w1anticheat.jar \
+  w1anticheat.SessionRegistry
+```
+
+## Route one: making the server reveal a location by accident
+
+The server version matters. In Minecraft versions through 1.12.2, `World.rand` is reused by several activities that ought not share an observable RNG state. A structure check can reset that state based on chunk coordinates. Breaking a block then places its dropped item at fractional coordinates chosen using the same RNG. Those tiny offsets are visible to a client recording entity packets.
+
+[Randar](https://github.com/spawnmason/randar-explanation/blob/master/README.md) works backward from the observed item coordinates to an RNG state, then back to a recent chunk-related reset. That gives us a region associated with a chunk the server loaded. We do not need to reimplement the lattice math for this challenge; the [web analyzer](https://hobune.stream/randar/) accepts ReplayMod recordings.
+
+Why should a chunk near `W1_player` be involved? `/start` prepares the selected mansion area before moving the reserved player. That creates the server-side activity Randar is looking for, even while our own client is still at spawn. The dropped items are our way of sampling the shared RNG after that activity.
+
+The practical sequence is:
+
+1. Record with ReplayMod on a Forge 1.12.2 client, then run `/start`.
+2. Around the start of the round, break blocks near spawn to produce several item drops in the recording. Moving enough to load fresh chunks helps gather more observations.
+3. Feed the `.mcpr` file to the Randar analyzer and examine the recovered regions around that time.
+4. Match a plausible region against the coordinates in `mansion.txt`. If needed, use its seed in a structure viewer to check which mansion falls inside that region.
+5. Teleport with `/w1tp <x> <z>`, find `W1_player` in the selected area, and approach them to satisfy the three-block check.
+
+The important distinction is between a **Randar hit** and the **target position**. The analyzer gives a region from RNG activity; it does not print `W1_player`'s coordinates. There can also be unrelated chunk loads in a recording. The mansion list makes the noisy result useful: a region that contains one candidate is much stronger evidence than an isolated coordinate estimate. If multiple candidates fit, collect another recording rather than spending the limited teleports on guesses.
+
+That is a neat use of the handout. Publishing the world seed and target list does not remove the puzzle; it turns Randar's approximate result into a precise decision.
+
+## Route two: the admin menu that trusts a chest's name
+
+The other JAR initially looks like a distraction. `w1anticheat.jar` has an admin command, `/w1ac`, whose required permission level is 4. A normal player cannot open its control panel through that command.
+
+The control panel also handles inventory clicks. `SessionRegistry` attaches a packet handler when a player logs in and intercepts `CPacketClickWindow`. The relevant path, simplified from the mod, is:
+
+```java
+int slot = transaction.getSlotId();
 if (!ControlPanel.isManagedInventory(player)) return false;
-server.addScheduledTask(() -> ControlPanel.applyInventoryAction(player, index));
+player.getServer().addScheduledTask(() -> ControlPanel.applyInventoryAction(player, slot));
 return true;
 ```
 
-Vậy `isManagedInventory` xác thực điều gì? Nó lấy **tên của chest đang mở** và so với một danh sách tên menu, trong đó có `W1 AntiCheat`. Nó không kiểm tra rằng chest được tạo bởi `/w1ac`, người chơi có quyền admin, hay packet thuộc một session menu đã được xác thực.
+At this point I expected `isManagedInventory` to check a server-issued menu session. It instead checks the title of the currently open chest against a list of anti-cheat menu titles. One of them is `W1 AntiCheat`. The click path does not recheck the player's permission level, the origin of the inventory, or a menu-specific window ID.
 
-`applyInventoryAction` còn kiểm tra tên hiển thị và loại item được click. Với menu chính, nút `Manage Checks` phải là một **chest item**. Đó vẫn là dữ liệu người chơi tự tạo được: đổi tên một chest thành `W1 AntiCheat` bằng anvil rồi đặt nó xuống; bên trong đặt một chest item được đổi tên thành `Manage Checks`. Mở chest và click item này khiến anti-cheat nhận nó như nút menu thật, sau đó mở giao diện `Manage Checks` do chính mod tạo.
-
-Từ đây đi theo menu:
+There is another check, but it is also satisfiable by a player: `applyInventoryAction` reads the clicked stack's display name and verifies that its item type matches the action. For the main menu's `Manage Checks` action, the expected item is itself a chest. We can supply both values without touching the real admin command:
 
 ```text
-Manage Checks
-  → Speed
-  → Punishment Commands
-  → Add Punishment Command
+Placed chest title:  W1 AntiCheat
+Item in that chest: chest item named Manage Checks
 ```
 
-Nút cuối khiến mod chờ một dòng chat và lưu dòng đó làm punishment cho check `Speed`. Ví dụ, nhập `/tp <tên-của-bạn> W1_player`. Khi Speed check bị kích hoạt, `runPunishments` mở rộng tên người chơi rồi gọi `executeCommand(server, expanded)`: **server** là command sender, nên lệnh không còn chịu quyền của tài khoản thường. Ta được chuyển tới vị trí `W1_player` mà không cần biết tọa độ mansion.
+Rename two chest items with an anvil. Place the one named `W1 AntiCheat`; put the one named `Manage Checks` inside it. Open the placed chest and click the named item. The packet handler treats this as a click in the anti-cheat's main menu. It consumes the packet and opens the genuine `Manage Checks` screen. From that moment, the subsequent screens are created by the mod for us.
 
-Có một bước thực tế cần lưu ý. Khi violation level đạt ngưỡng, anti-cheat chạy punishment **rồi disconnect** người chơi. Nếu chưa thấy flag trước lúc bị ngắt, hãy kết nối lại ngay khi lượt còn thời gian. Challenge mod giữ session qua logout; sau khi đăng nhập lại ở vị trí đã được teleport, kiểm tra khoảng cách với target và nhận flag. Bản writeup gốc mô tả hướng này, còn thứ tự `runPunishments → disconnect` và khả năng tiếp tục session khi rejoin đều thấy trong code. Tôi chưa có bản ghi một lượt chơi live để khẳng định thời điểm flag hiện trên từng client.
+The useful path through those screens is `Manage Checks → Speed → Punishment Commands → Add Punishment Command`. The final button makes the mod accept the next chat message as a punishment for the `Speed` check. The original author writeup uses a teleport command of this form:
 
-## Kết quả và điểm mấu chốt
+```text
+/tp <your-player-name> W1_player
+```
 
-Metadata đi kèm ghi flag là `W1{r4nd4r_n3v3r_l13s}`. Cả hai hướng đều nhằm thỏa cùng một điều kiện: tới gần target trong một session đang chạy.
+The reason this is more than a cosmetic menu bug is in the punishment runner:
 
-Randar khai thác một dấu vết khó thấy của world generation; anti-cheat khai thác một ranh giới quyền bị đặt sai ở inventory click. Điều khiến hướng thứ hai thú vị là `/w1ac` **đã** có kiểm tra quyền, nhưng đường xử lý packet lại coi tên chest và item do người chơi kiểm soát như bằng chứng của quyền admin. Khóa cửa command không giúp gì nếu một cửa khác dẫn thẳng vào cùng menu.
+```java
+server.getCommandManager().executeCommand(server, expanded);
+```
+
+The sender here is the **server**, not the player who planted the chest. When the Speed check fires, the stored command runs with console authority and sends us directly to the hidden player. The command gate on `/w1ac` was real; it simply protected only one route into the same functionality.
+
+There is a timing detail the short exploit description misses. `W1Checks` runs its punishment when the violation level reaches its threshold and then disconnects the player. The challenge session, however, remains attached to the player's UUID across logout. If the flag does not arrive before the disconnect, reconnect promptly while the round is still active. The next player tick checks proximity to the target again. This follows from the shipped mods' control flow; I have not included a fabricated live transcript or claimed that every client sees the flag before the kick.
+
+## End state
+
+Either route ends at the same condition: approach `W1_player` during an active round. The supplied challenge metadata gives the flag as:
+
+```text
+W1{r4nd4r_n3v3r_l13s}
+```
+
+I like that the two solutions exploit very different kinds of trust. Randar shows that a server can leak a location through apparently unrelated random item offsets. The anti-cheat shows that checking permission on an admin command is not enough when a packet handler accepts player-controlled UI labels as proof of an admin session. Both paths turn information the player *can* control or observe into the one thing the challenge tries to hide: where `W1_player` is right now.
